@@ -89,6 +89,7 @@ Route::middleware(['authadmin'])->group(function () {
     Route::put('/data-ujian/generateToken/{id}', [UjianController::class, 'generateToken'])->name('ujian.generateToken');
 
     Route::get('/hasil-ujian', [HasilUjianController::class, 'index'])->name('hasil-ujian.index');
+    Route::post('/hasil-ujian/curve-settings', [HasilUjianController::class, 'saveCurveSettings'])->name('hasil_ujian.saveCurveSettings');
     Route::get('/hasil-ujian/batalkan/{id}/{tes_id}', [HasilUjianController::class, 'batalkan'])->name('hasil-ujian.batalkan');
 
     Route::get('/mapel-tryout', [MapelTryoutController::class, 'index'])->name('mapel_tryout.index');
@@ -142,6 +143,7 @@ Route::middleware(['authadmin'])->group(function () {
             Route::put('/data-ujian/generateToken/{id}', [UjianController::class, 'generateToken'])->name('ujian.generateToken');
 
             Route::get('/hasil-ujian', [HasilUjianController::class, 'index'])->name('hasil-ujian.index');
+            Route::post('/hasil-ujian/curve-settings', [HasilUjianController::class, 'saveCurveSettings'])->name('hasil_ujian.saveCurveSettings');
             Route::get('/hasil-ujian/export', [HasilUjianController::class, 'export'])->name('hasil_ujian.export');
             Route::get('/hasil-ujian/{id}', [HasilUjianController::class, 'show'])->name('hasil_ujian.show');
         });

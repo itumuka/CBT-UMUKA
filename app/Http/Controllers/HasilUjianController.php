@@ -7,6 +7,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
 use App\Models\HasilUjian;
 use App\Models\Guru;
 use App\Models\Mapel;
+use App\Models\ScoreCurveSetting;
 use App\Services\ExamScoringService;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Concerns\ResolvesMode;
@@ -16,12 +17,12 @@ class HasilUjianController extends Controller
     use ResolvesMode;
 
     /**
-     * Build ranked per-student results using real 0-100 scores from submitted attempts.
+     * Build ranked per-student results using real 0-100 scores and optional configurable curve.
      * Shared by index() and export() so UI and CSV are always 100% consistent.
      *
      * @return array<int, object>
      */
-    private function buildRankingRows(Request $request, ?string $scoped): array
+    private function buildRankingRows(Request $request, ?string $scoped, ?ScoreCurveSetting $curve = null): array
     {
         $tesId = $request->filled('tes_id') ? (int) $request->get('tes_id') : null;
 
@@ -65,6 +66,8 @@ class HasilUjianController extends Controller
         }
 
         $scoringService = app(ExamScoringService::class);
+        $curveActive = $curve && $curve->enabled;
+        $passingGrade = $curveActive ? (float) ($curve->passing_grade ?? 70.0) : 0.0;
 
         // Collect all soal IDs in one pass to avoid N+1 queries
         $allSoalIds = [];
@@ -96,14 +99,19 @@ class HasilUjianController extends Controller
                 $scored = $scoringService->scoreAttempt($a->list_soal, $a->list_jawaban, $soalsById, $expectedTotal);
                 $benar = $scored['jml_benar'];
                 $totalSoal = $scored['total_soal'];
-                $nilai = $scored['nilai'];
+                $nilaiRiil = $scored['nilai'];
             } else {
                 $benar = (int) ($a->jml_benar ?? 0);
                 $totalSoal = $expectedTotal ?? 0;
-                $nilai = $totalSoal > 0
+                $nilaiRiil = $totalSoal > 0
                     ? round(($benar / $totalSoal) * 100, 2)
                     : (float) ($a->nilai ?? 0);
             }
+
+            $nilaiAkhir = $scoringService->applyCurve($nilaiRiil, $curve);
+            $statusLulus = $curveActive
+                ? ($nilaiAkhir >= $passingGrade ? 'LULUS' : 'TIDAK LULUS')
+                : null;
 
             $sid = (int) $a->siswa_id;
             if (!isset($byStudent[$sid])) {
@@ -116,16 +124,19 @@ class HasilUjianController extends Controller
                     'best_ujian_nama' => $a->nama_ujian,
                     'total_benar' => $benar,
                     'total_soal' => $totalSoal,
-                    'nilai' => $nilai,
+                    'nilai_riil' => $nilaiRiil,
+                    'nilai' => $nilaiAkhir,
+                    'status_lulus' => $statusLulus,
                     'tgl_selesai' => $a->tgl_selesai,
                     'attempts' => 1,
                 ];
             } else {
                 $byStudent[$sid]->attempts++;
                 $curr = $byStudent[$sid];
-                $isBetter = ($nilai > $curr->nilai)
-                    || ($nilai === $curr->nilai && $benar > $curr->total_benar)
-                    || ($nilai === $curr->nilai && $benar === $curr->total_benar && $a->tgl_selesai && (!$curr->tgl_selesai || $a->tgl_selesai < $curr->tgl_selesai));
+                $isBetter = ($nilaiAkhir > $curr->nilai)
+                    || ($nilaiAkhir === $curr->nilai && $nilaiRiil > $curr->nilai_riil)
+                    || ($nilaiAkhir === $curr->nilai && $nilaiRiil === $curr->nilai_riil && $benar > $curr->total_benar)
+                    || ($nilaiAkhir === $curr->nilai && $nilaiRiil === $curr->nilai_riil && $benar === $curr->total_benar && $a->tgl_selesai && (!$curr->tgl_selesai || $a->tgl_selesai < $curr->tgl_selesai));
 
                 if ($isBetter) {
                     $curr->best_attempt_id = (int) $a->attempt_id;
@@ -133,7 +144,9 @@ class HasilUjianController extends Controller
                     $curr->best_ujian_nama = $a->nama_ujian;
                     $curr->total_benar = $benar;
                     $curr->total_soal = $totalSoal;
-                    $curr->nilai = $nilai;
+                    $curr->nilai_riil = $nilaiRiil;
+                    $curr->nilai = $nilaiAkhir;
+                    $curr->status_lulus = $statusLulus;
                     $curr->tgl_selesai = $a->tgl_selesai;
                 }
             }
@@ -143,6 +156,9 @@ class HasilUjianController extends Controller
         usort($rows, function ($a, $b) {
             if ($b->nilai !== $a->nilai) {
                 return $b->nilai <=> $a->nilai;
+            }
+            if ($b->nilai_riil !== $a->nilai_riil) {
+                return $b->nilai_riil <=> $a->nilai_riil;
             }
             if ($b->total_benar !== $a->total_benar) {
                 return $b->total_benar <=> $a->total_benar;
@@ -164,10 +180,14 @@ class HasilUjianController extends Controller
     public function index(Request $request)
     {
         $scoped = $this->scopedMode($request);
+        $selectedTesId = $request->filled('tes_id') ? (int) $request->get('tes_id') : null;
+        $curveSetting = ScoreCurveSetting::resolveFor($scoped ?? 'cbt', $selectedTesId);
+        $curveActive = (bool) ($curveSetting && $curveSetting->enabled);
+
         $perPage = 20;
         $page = max(1, (int) $request->get('page', 1));
 
-        $allRows = $this->buildRankingRows($request, $scoped);
+        $allRows = $this->buildRankingRows($request, $scoped, $curveSetting);
         $total = count($allRows);
         $items = array_slice($allRows, ($page - 1) * $perPage, $perPage);
 
@@ -190,12 +210,56 @@ class HasilUjianController extends Controller
             $ujianQuery->where('mode', $scoped);
         }
         $ujianList = $ujianQuery->get();
-        $selectedTesId = $request->filled('tes_id') ? (int) $request->get('tes_id') : null;
 
         return view('hasil_ujian.index', array_merge(
-            compact('rankings', 'ujianList', 'selectedTesId'),
+            compact('rankings', 'ujianList', 'selectedTesId', 'curveSetting', 'curveActive'),
             $this->modeMeta($scoped)
         ));
+    }
+
+    /**
+     * Simpan pengaturan katrol nilai (score curving) secara configurable per mode atau per ujian.
+     */
+    public function saveCurveSettings(Request $request)
+    {
+        $mode = $this->currentMode($request);
+
+        $validated = $request->validate([
+            'enabled' => 'nullable|boolean',
+            'scope' => 'nullable|in:mode,tes',
+            'id_tes' => 'nullable|integer|exists:tr_guru_tes,id',
+            'method' => 'required|in:linear,additive,floor',
+            'target_min' => 'required|numeric|min:0|max:100',
+            'target_max' => 'required|numeric|min:0|max:100|gte:target_min',
+            'bonus_poin' => 'nullable|numeric|min:0|max:100',
+            'passing_grade' => 'required|numeric|min:0|max:100',
+        ]);
+
+        $enabled = $request->boolean('enabled');
+        $useTesScope = ($validated['scope'] ?? 'mode') === 'tes' && !empty($validated['id_tes']);
+        $targetTesId = $useTesScope ? (int) $validated['id_tes'] : null;
+
+        ScoreCurveSetting::updateOrCreate(
+            [
+                'mode' => $mode,
+                'id_tes' => $targetTesId,
+            ],
+            [
+                'enabled' => $enabled,
+                'method' => $validated['method'],
+                'target_min' => round((float) $validated['target_min'], 2),
+                'target_max' => round((float) $validated['target_max'], 2),
+                'bonus_poin' => round((float) ($validated['bonus_poin'] ?? 0), 2),
+                'passing_grade' => round((float) $validated['passing_grade'], 2),
+                'updated_by' => auth()->id(),
+            ]
+        );
+
+        $statusMsg = $enabled
+            ? "Pengaturan katrol nilai aktif ({$validated['method']}, rentang {$validated['target_min']}–{$validated['target_max']})."
+            : 'Katrol nilai dinonaktifkan (menampilkan nilai riil).';
+
+        return redirect()->back()->with('success', $statusMsg);
     }
 
     /**
@@ -326,7 +390,10 @@ class HasilUjianController extends Controller
     public function export(Request $request)
     {
         $scoped = $this->scopedMode($request);
-        $rows = $this->buildRankingRows($request, $scoped);
+        $selectedTesId = $request->filled('tes_id') ? (int) $request->get('tes_id') : null;
+        $curveSetting = ScoreCurveSetting::resolveFor($scoped ?? 'cbt', $selectedTesId);
+        $curveActive = (bool) ($curveSetting && $curveSetting->enabled);
+        $rows = $this->buildRankingRows($request, $scoped, $curveSetting);
 
         $prefix = $scoped ? $scoped . '_' : '';
         $fileName = 'ranking_' . $prefix . date('Ymd_His') . '.csv';
@@ -336,20 +403,38 @@ class HasilUjianController extends Controller
             'Content-Disposition' => "attachment; filename=\"{$fileName}\"",
         ];
 
-        $callback = function () use ($rows) {
+        $callback = function () use ($rows, $curveActive) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Rank', 'Nama', 'Sekolah', 'Benar', 'Total Soal', 'Nilai (0-100)', 'Jumlah Ujian']);
+            if ($curveActive) {
+                fputcsv($out, ['Rank', 'Nama', 'Sekolah', 'Benar', 'Total Soal', 'Nilai Riil', 'Nilai Akhir (Katrol)', 'Status', 'Jumlah Ujian']);
+            } else {
+                fputcsv($out, ['Rank', 'Nama', 'Sekolah', 'Benar', 'Total Soal', 'Nilai (0-100)', 'Jumlah Ujian']);
+            }
             $rank = 1;
             foreach ($rows as $r) {
-                fputcsv($out, [
-                    $rank,
-                    $r->nama,
-                    $r->sekolah,
-                    $r->total_benar,
-                    $r->total_soal,
-                    number_format((float) $r->nilai, 2, '.', ''),
-                    $r->attempts,
-                ]);
+                if ($curveActive) {
+                    fputcsv($out, [
+                        $rank,
+                        $r->nama,
+                        $r->sekolah,
+                        $r->total_benar,
+                        $r->total_soal,
+                        number_format((float) $r->nilai_riil, 2, '.', ''),
+                        number_format((float) $r->nilai, 2, '.', ''),
+                        $r->status_lulus ?? '-',
+                        $r->attempts,
+                    ]);
+                } else {
+                    fputcsv($out, [
+                        $rank,
+                        $r->nama,
+                        $r->sekolah,
+                        $r->total_benar,
+                        $r->total_soal,
+                        number_format((float) $r->nilai, 2, '.', ''),
+                        $r->attempts,
+                    ]);
+                }
                 $rank++;
             }
             fclose($out);

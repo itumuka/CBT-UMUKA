@@ -79,4 +79,32 @@ class ExamScoringServiceTest extends TestCase
         $this->assertSame('lulus', $this->service->determineStatus(60.0, 0));
         $this->assertSame('tidak lulus', $this->service->determineStatus(0.0, 0));
     }
+
+    public function test_apply_curve_returns_raw_when_disabled(): void
+    {
+        $curve = (object) ['enabled' => false, 'method' => 'linear', 'target_min' => 70, 'target_max' => 95];
+        $this->assertSame(60.0, $this->service->applyCurve(60.0, $curve));
+        $this->assertSame(60.0, $this->service->applyCurve(60.0, null));
+    }
+
+    public function test_apply_curve_linear_scaling(): void
+    {
+        $curve = (object) ['enabled' => true, 'method' => 'linear', 'target_min' => 70, 'target_max' => 95];
+        $this->assertSame(70.0, $this->service->applyCurve(0.0, $curve));
+        $this->assertSame(85.0, $this->service->applyCurve(60.0, $curve));
+        $this->assertSame(88.33, $this->service->applyCurve(73.33, $curve));
+        $this->assertSame(95.0, $this->service->applyCurve(100.0, $curve));
+    }
+
+    public function test_apply_curve_additive_and_floor(): void
+    {
+        $additive = (object) ['enabled' => true, 'method' => 'additive', 'target_min' => 70, 'target_max' => 95, 'bonus_poin' => 20];
+        $this->assertSame(70.0, $this->service->applyCurve(30.0, $additive));
+        $this->assertSame(80.0, $this->service->applyCurve(60.0, $additive));
+        $this->assertSame(95.0, $this->service->applyCurve(85.0, $additive));
+
+        $floor = (object) ['enabled' => true, 'method' => 'floor', 'target_min' => 70, 'target_max' => 100];
+        $this->assertSame(70.0, $this->service->applyCurve(40.0, $floor));
+        $this->assertSame(73.33, $this->service->applyCurve(73.33, $floor));
+    }
 }

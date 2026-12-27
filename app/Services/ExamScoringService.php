@@ -169,6 +169,43 @@ class ExamScoringService
     }
 
     /**
+     * Apply configurable score curve (katrol nilai) without mutating raw scores.
+     *
+     * @param  float  $rawScore  Original 0-100 score
+     * @param  object|null  $curve  Object/Model with enabled, method, target_min, target_max, bonus_poin
+     */
+    public function applyCurve(float $rawScore, ?object $curve): float
+    {
+        $raw = max(0.0, min(100.0, $rawScore));
+
+        if ($curve === null || empty($curve->enabled)) {
+            return round($raw, 2);
+        }
+
+        $method = strtolower(trim((string) ($curve->method ?? 'linear')));
+        $targetMin = max(0.0, min(100.0, (float) ($curve->target_min ?? 70.0)));
+        $targetMax = max($targetMin, min(100.0, (float) ($curve->target_max ?? 95.0)));
+        $bonus = max(0.0, (float) ($curve->bonus_poin ?? 0.0));
+
+        switch ($method) {
+            case 'additive':
+                $curved = min($targetMax, max($targetMin, $raw + $bonus));
+                break;
+
+            case 'floor':
+                $curved = max($targetMin, $raw);
+                break;
+
+            case 'linear':
+            default:
+                $curved = $targetMin + ($raw / 100.0) * ($targetMax - $targetMin);
+                break;
+        }
+
+        return round(max(0.0, min(100.0, $curved)), 2);
+    }
+
+    /**
      * Determine pass/fail status based on score and test passing grade.
      */
     public function determineStatus(float $nilai, $nilaiMinimal = null): string

@@ -6,11 +6,55 @@
 @stop
 
 @section('content')
-@php $rp = $rp ?? ''; @endphp
+@php
+    $rp = $rp ?? '';
+    $curveActive = $curveActive ?? false;
+    $curveMethodLabels = [
+        'linear' => 'Linear Scaling',
+        'additive' => 'Tambah Poin + Batas',
+        'floor' => 'Floor Minimum',
+    ];
+    $curveMethod = $curveSetting->method ?? 'linear';
+    $curveMin = $curveSetting->target_min ?? 70;
+    $curveMax = $curveSetting->target_max ?? 95;
+    $curveBonus = $curveSetting->bonus_poin ?? 0;
+    $curvePass = $curveSetting->passing_grade ?? 70;
+@endphp
 <div class="container">
-    <div class="d-flex align-items-center justify-content-between mb-3">
-        <h2 class="mb-0">Perankingan Peserta @isset($modeLabel)<span class="badge bg-{{ $modeBadge ?? 'secondary' }}">{{ $modeLabel }}</span>@endisset <small class="text-muted fs-6">(Gabungan Semua Mapel)</small></h2>
+    @if(session('success'))
+        <div class="alert alert-success alert-dismissible fade show" role="alert">
+            {{ session('success') }}
+            <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+        </div>
+    @endif
+    @if($errors->any())
+        <div class="alert alert-danger">
+            <ul class="mb-0">
+                @foreach($errors->all() as $err)
+                    <li>{{ $err }}</li>
+                @endforeach
+            </ul>
+        </div>
+    @endif
+
+    <div class="d-flex align-items-center justify-content-between mb-3 flex-wrap gap-2">
         <div>
+            <h2 class="mb-0">Perankingan Peserta @isset($modeLabel)<span class="badge bg-{{ $modeBadge ?? 'secondary' }}">{{ $modeLabel }}</span>@endisset <small class="text-muted fs-6">(Gabungan Semua Mapel)</small></h2>
+            @if($curveActive)
+                <div class="mt-1">
+                    <span class="badge bg-warning text-dark">
+                        <i class="fas fa-sliders-h"></i>
+                        Katrol Aktif: {{ $curveMethodLabels[$curveMethod] ?? ucfirst($curveMethod) }}
+                        ({{ rtrim(rtrim(number_format($curveMin, 2), '0'), '.') }}–{{ rtrim(rtrim(number_format($curveMax, 2), '0'), '.') }},
+                        Lulus &ge; {{ rtrim(rtrim(number_format($curvePass, 2), '0'), '.') }})
+                    </span>
+                </div>
+            @endif
+        </div>
+        <div class="d-flex gap-2">
+            <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#curveSettingsModal">
+                <i class="fas fa-sliders-h"></i> Pengaturan Katrol
+            </button>
             <a href="{{ route($rp.'hasil_ujian.export', request()->query()) }}" class="btn btn-outline-success btn-sm">
                 <i class="fas fa-file-csv"></i> Export CSV
             </a>
@@ -42,8 +86,14 @@
                     <th>Nama Peserta</th>
                     <th>Sekolah</th>
                     <th>Mapel (klik untuk detail)</th>
-                    <th style="width:130px;" class="text-center">Benar / Soal</th>
-                    <th style="width:130px;" class="text-center">Nilai (0–100)</th>
+                    <th style="width:120px;" class="text-center">Benar / Soal</th>
+                    @if($curveActive)
+                        <th style="width:110px;" class="text-center">Nilai Riil</th>
+                        <th style="width:125px;" class="text-center">Nilai Akhir</th>
+                        <th style="width:115px;" class="text-center">Status</th>
+                    @else
+                        <th style="width:130px;" class="text-center">Nilai (0–100)</th>
+                    @endif
                 </tr>
             </thead>
             <tbody>
@@ -73,10 +123,22 @@
                         </button>
                     </td>
                     <td class="text-center">{{ $row->total_benar }} / {{ $row->total_soal }}</td>
-                    <td class="text-center"><strong>{{ number_format((float) $row->nilai, 2) }}</strong></td>
+                    @if($curveActive)
+                        <td class="text-center text-muted">{{ number_format((float) ($row->nilai_riil ?? $row->nilai), 2) }}</td>
+                        <td class="text-center"><strong>{{ number_format((float) $row->nilai, 2) }}</strong></td>
+                        <td class="text-center">
+                            @if(($row->status_lulus ?? '') === 'LULUS')
+                                <span class="badge bg-success">LULUS</span>
+                            @else
+                                <span class="badge bg-danger">TIDAK LULUS</span>
+                            @endif
+                        </td>
+                    @else
+                        <td class="text-center"><strong>{{ number_format((float) $row->nilai, 2) }}</strong></td>
+                    @endif
                 </tr>
                 @empty
-                <tr><td colspan="6" class="text-center">Belum ada data</td></tr>
+                <tr><td colspan="{{ $curveActive ? 8 : 6 }}" class="text-center">Belum ada data</td></tr>
                 @endforelse
             </tbody>
         </table>
@@ -97,6 +159,106 @@
           <div class="modal-body">
             <div id="mapelDetailContent">Memuat...</div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Pengaturan Katrol Nilai -->
+    <div class="modal fade" id="curveSettingsModal" tabindex="-1" aria-labelledby="curveSettingsLabel" aria-hidden="true">
+      <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+          <form method="POST" action="{{ route($rp.'hasil_ujian.saveCurveSettings') }}">
+            @csrf
+            <div class="modal-header">
+              <h5 class="modal-title" id="curveSettingsLabel">
+                <i class="fas fa-sliders-h"></i> Pengaturan Katrol Nilai {{ $modeLabel ?? 'CBT' }}
+              </h5>
+              <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <div class="alert alert-light border small mb-3">
+                <strong>Catatan:</strong> Nilai riil (asli) di database <strong>tidak pernah diubah</strong>. Katrol dihitung secara dinamis saat menampilkan tabel dan Export CSV, serta dapat dimatikan kapan saja.
+              </div>
+
+              <div class="form-check form-switch mb-3">
+                <input class="form-check-input" type="checkbox" role="switch" id="curveEnabled" name="enabled" value="1" {{ $curveActive ? 'checked' : '' }}>
+                <label class="form-check-label fw-bold" for="curveEnabled">Aktifkan Katrol Nilai</label>
+              </div>
+
+              @if(!empty($selectedTesId))
+              <div class="mb-3">
+                <label class="form-label">Berlaku Untuk</label>
+                <select name="scope" class="form-select">
+                  <option value="mode" {{ empty($curveSetting->id_tes) ? 'selected' : '' }}>Semua Ujian {{ $modeLabel ?? 'CBT' }}</option>
+                  <option value="tes" {{ !empty($curveSetting->id_tes) ? 'selected' : '' }}>Khusus Ujian Terpilih (#{{ $selectedTesId }})</option>
+                </select>
+                <input type="hidden" name="id_tes" value="{{ $selectedTesId }}">
+              </div>
+              @else
+                <input type="hidden" name="scope" value="mode">
+              @endif
+
+              <div class="row g-3">
+                <div class="col-md-6">
+                  <label for="curveMethod" class="form-label">Metode Katrol</label>
+                  <select name="method" id="curveMethod" class="form-select">
+                    <option value="linear" {{ $curveMethod === 'linear' ? 'selected' : '' }}>Linear Scaling (Direkomendasikan)</option>
+                    <option value="additive" {{ $curveMethod === 'additive' ? 'selected' : '' }}>Tambah Poin + Batas Min/Max</option>
+                    <option value="floor" {{ $curveMethod === 'floor' ? 'selected' : '' }}>Floor Minimum Saja</option>
+                  </select>
+                </div>
+                <div class="col-md-6">
+                  <label for="curvePass" class="form-label">Passing Grade (Batas Lulus)</label>
+                  <input type="number" step="0.01" min="0" max="100" name="passing_grade" id="curvePass" class="form-control" value="{{ $curvePass }}" required>
+                </div>
+                <div class="col-md-4">
+                  <label for="curveMin" class="form-label">Nilai Minimal (Target Min)</label>
+                  <input type="number" step="0.01" min="0" max="100" name="target_min" id="curveMin" class="form-control" value="{{ $curveMin }}" required>
+                </div>
+                <div class="col-md-4" id="curveMaxGroup">
+                  <label for="curveMax" class="form-label">Nilai Maksimal (Target Max)</label>
+                  <input type="number" step="0.01" min="0" max="100" name="target_max" id="curveMax" class="form-control" value="{{ $curveMax }}" required>
+                </div>
+                <div class="col-md-4" id="curveBonusGroup" style="display:none;">
+                  <label for="curveBonus" class="form-label">Bonus Poin (+)</label>
+                  <input type="number" step="0.01" min="0" max="100" name="bonus_poin" id="curveBonus" class="form-control" value="{{ $curveBonus }}">
+                </div>
+              </div>
+
+              <hr class="my-3">
+              <h6 class="mb-2">Live Preview Simulasi Nilai</h6>
+              <div class="table-responsive">
+                <table class="table table-sm table-bordered mb-0 text-center">
+                  <thead class="table-light">
+                    <tr>
+                      <th>Nilai Riil</th>
+                      <th>0.00</th>
+                      <th>30.00</th>
+                      <th>50.00</th>
+                      <th>60.00</th>
+                      <th>73.33</th>
+                      <th>100.00</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr id="curvePreviewRow">
+                      <th class="table-light">Nilai Akhir</th>
+                      <td data-sample="0">-</td>
+                      <td data-sample="30">-</td>
+                      <td data-sample="50">-</td>
+                      <td data-sample="60">-</td>
+                      <td data-sample="73.33">-</td>
+                      <td data-sample="100">-</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Batal</button>
+              <button type="submit" class="btn btn-primary"><i class="fas fa-save"></i> Simpan Pengaturan</button>
+            </div>
+          </form>
         </div>
       </div>
     </div>
@@ -157,6 +319,56 @@
                 console.error('[hasil_ujian] click handler error', err);
             }
         }, false);
+
+        // Live Preview Kalkulator Katrol Nilai
+        var enabledEl = document.getElementById('curveEnabled');
+        var methodEl = document.getElementById('curveMethod');
+        var minEl = document.getElementById('curveMin');
+        var maxEl = document.getElementById('curveMax');
+        var bonusEl = document.getElementById('curveBonus');
+        var passEl = document.getElementById('curvePass');
+        var bonusGroup = document.getElementById('curveBonusGroup');
+        var maxGroup = document.getElementById('curveMaxGroup');
+
+        function updateCurvePreview() {
+            if (!methodEl) return;
+            var enabled = enabledEl ? enabledEl.checked : false;
+            var method = methodEl.value || 'linear';
+            var tMin = Math.max(0, Math.min(100, parseFloat(minEl.value) || 0));
+            var tMax = Math.max(tMin, Math.min(100, parseFloat(maxEl.value) || 100));
+            var bonus = Math.max(0, parseFloat(bonusEl ? bonusEl.value : 0) || 0);
+            var pass = Math.max(0, Math.min(100, parseFloat(passEl.value) || 0));
+
+            if (bonusGroup) bonusGroup.style.display = (method === 'additive') ? '' : 'none';
+            if (maxGroup) maxGroup.style.display = (method === 'floor') ? 'none' : '';
+
+            document.querySelectorAll('#curvePreviewRow td[data-sample]').forEach(function(td) {
+                var raw = parseFloat(td.getAttribute('data-sample'));
+                var res = raw;
+                if (enabled) {
+                    if (method === 'additive') {
+                        res = Math.min(tMax, Math.max(tMin, raw + bonus));
+                    } else if (method === 'floor') {
+                        res = Math.max(tMin, raw);
+                    } else {
+                        res = tMin + (raw / 100) * (tMax - tMin);
+                    }
+                    res = Math.max(0, Math.min(100, res));
+                }
+                var badge = enabled
+                    ? (res >= pass ? ' <span class="badge bg-success">L</span>' : ' <span class="badge bg-danger">TL</span>')
+                    : '';
+                td.innerHTML = '<strong>' + res.toFixed(2) + '</strong>' + badge;
+            });
+        }
+
+        [enabledEl, methodEl, minEl, maxEl, bonusEl, passEl].forEach(function(el) {
+            if (el) {
+                el.addEventListener('input', updateCurvePreview);
+                el.addEventListener('change', updateCurvePreview);
+            }
+        });
+        updateCurvePreview();
     })();
 </script>
 @endsection
