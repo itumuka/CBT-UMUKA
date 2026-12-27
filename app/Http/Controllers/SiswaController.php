@@ -370,10 +370,13 @@ public function store(Request $request)
         ]);
 
         if ($request->filled('nim')) {
-            DB::table('m_admin')->where('kon_id', $id)->update([
-                'username' => $request->nim,
-                'password' => Hash::make($request->nim),
-            ]);
+            DB::table('m_admin')
+                ->where('kon_id', $id)
+                ->where('level', 'siswa')
+                ->update([
+                    'username' => $request->nim,
+                    'password' => Hash::make($request->nim),
+                ]);
         }
 
         return $this->modeRedirect($mode, 'siswa.index')->with('success', 'Data siswa berhasil diperbarui!');
@@ -388,8 +391,15 @@ public function store(Request $request)
             return $this->modeRedirect($mode, 'siswa.index')->with('error', 'Data tidak ditemukan.');
         }
 
-        $siswa->delete();
-        return $this->modeRedirect($mode, 'siswa.index')->with('success', 'Data berhasil dihapus.');
+        DB::transaction(function () use ($siswa, $id) {
+            DB::table('m_admin')
+                ->where('kon_id', $id)
+                ->where('level', 'siswa')
+                ->delete();
+            $siswa->delete();
+        });
+
+        return $this->modeRedirect($mode, 'siswa.index')->with('success', 'Data siswa beserta akun login berhasil dihapus.');
     }
 
     /**

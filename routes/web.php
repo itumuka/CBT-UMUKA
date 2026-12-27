@@ -89,9 +89,6 @@ Route::middleware(['authadmin'])->group(function () {
     Route::put('/data-ujian/generateToken/{id}', [UjianController::class, 'generateToken'])->name('ujian.generateToken');
 
     Route::get('/hasil-ujian', [HasilUjianController::class, 'index'])->name('hasil-ujian.index');
-    Route::get('/hasil-ujian', [HasilUjianController::class, 'index'])->name('hasil-ujian.index');
-    Route::get('/hasil-ujian/{id}', [HasilUjianController::class, 'detail'])->name('hasil-ujian.detail');
-    Route::get('/hasil-ujian/data/{id}', [HasilUjianController::class, 'dataDetail'])->name('hasil-ujian.data');
     Route::get('/hasil-ujian/batalkan/{id}/{tes_id}', [HasilUjianController::class, 'batalkan'])->name('hasil-ujian.batalkan');
 
     Route::get('/mapel-tryout', [MapelTryoutController::class, 'index'])->name('mapel_tryout.index');
@@ -116,12 +113,7 @@ Route::middleware(['authadmin'])->group(function () {
 
     Route::prefix('hasil_ujian')->group(function () {
         Route::get('/', [HasilUjianController::class, 'index'])->name('hasil_ujian.index'); // Menampilkan semua hasil ujian
-        Route::get('/create', [HasilUjianController::class, 'create'])->name('hasil_ujian.create'); // Form tambah hasil ujian
-        Route::post('/store', [HasilUjianController::class, 'store'])->name('hasil_ujian.store'); // Simpan hasil ujian baru
         Route::get('/{id}', [HasilUjianController::class, 'show'])->name('hasil_ujian.show'); // Menampilkan detail hasil ujian
-        Route::get('/edit/{id}', [HasilUjianController::class, 'edit'])->name('hasil_ujian.edit'); // Form edit hasil ujian
-        Route::put('/update/{id}', [HasilUjianController::class, 'update'])->name('hasil_ujian.update'); // Update hasil ujian
-        Route::delete('/delete/{id}', [HasilUjianController::class, 'destroy'])->name('hasil_ujian.destroy'); // Hapus hasil ujian
     });
 
     // Halaman terpisah CBT vs Tryout: URL dan nama route beda
@@ -165,7 +157,6 @@ Route::middleware(['authuser'])->group(function () {
     Route::get('/profile', [SiswaController::class, 'profile'])->name('siswa.profile');
     Route::post('/profile/reveal-token', [SiswaController::class, 'revealToken'])->name('siswa.revealToken');
     Route::get('/ujian',[UjianController::class, 'daftar_ujian'])->name('daftar_ujian');
-    Route::get('/ikut_ujian',[IkutUjianController::class, 'ikuti_ujian'])->name('ikuti-ujian');
     Route::get('/konfirmasi-ujian', [UjianController::class, 'konfirmasi_ujian'])->name('konfirmasi_ujian');
     Route::get('/mulai-ujian', [UjianController::class, 'mulai_ujian'])->name('mulai_ujian');
     Route::post('/cek-token', [UjianController::class, 'cekToken'])->name('cek.token');

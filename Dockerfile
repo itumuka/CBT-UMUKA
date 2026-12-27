@@ -1,4 +1,4 @@
-FROM php:8.1-fpm
+FROM php:8.2-fpm
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y \
@@ -129,11 +129,12 @@ priority=10\n' > /etc/supervisor/conf.d/supervisord.conf
 
 RUN printf 'upload_max_filesize = 100M\n\
 post_max_size = 100M\n\
-memory_limit = 512M\n\
+memory_limit = -1\n\
 max_execution_time = 300\n\
 date.timezone = Asia/Jakarta\n\
 opcache.enable = 1\n\
 opcache.enable_cli = 1\n' > /usr/local/etc/php/conf.d/custom.ini
 
 # Start supervisor
+RUN printf "error_reporting = E_ALL & ~E_DEPRECATED & ~E_USER_DEPRECATED\ndisplay_errors = Off\nlog_errors = On\n" > /usr/local/etc/php/conf.d/zzz-php82-compatibility.ini
 CMD ["/usr/bin/supervisord", "-c", "/etc/supervisor/conf.d/supervisord.conf"]

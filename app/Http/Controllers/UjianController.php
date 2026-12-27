@@ -1023,6 +1023,18 @@ class UjianController extends Controller
         if (!isset($data['jumlah_soal']) || $data['jumlah_soal'] === null) {
             $data['jumlah_soal'] = 0;
         }
+        // Ensure waktu has a value: kolom tr_guru_tes.waktu NOT NULL.
+        // Form mengizinkan kosong (ConvertEmptyStringsToNull -> null), maka
+        // turunkan dari selisih tgl_mulai -> terlambat (menit); fallback 0.
+        if (!isset($data['waktu']) || $data['waktu'] === null) {
+            try {
+                $data['waktu'] = max(0, (int) Carbon::parse($terlambat)->diffInMinutes(Carbon::parse($mulai)));
+            } catch (\Exception $e) {
+                $data['waktu'] = 0;
+            }
+        } else {
+            $data['waktu'] = (int) $data['waktu'];
+        }
 
     $data['tgl_mulai'] = $mulai;
     $data['terlambat'] = $terlambat;
@@ -1078,11 +1090,25 @@ class UjianController extends Controller
             $idMapelsCsv = $idMapelSingle ? (string)$idMapelSingle : null;
         }
 
+        // Fallback waktu: kolom tr_guru_tes.waktu NOT NULL. Jika form
+        // dikosongkan (nullable -> null), turunkan dari selisih
+        // tgl_mulai -> tgl_terlambat (menit); fallback 0.
+        $waktuUpdate = $request->input('waktu');
+        if ($waktuUpdate === null) {
+            try {
+                $waktuUpdate = max(0, (int) Carbon::parse($request->input('tgl_terlambat'))->diffInMinutes(Carbon::parse($request->input('tgl_mulai'))));
+            } catch (\Exception $e) {
+                $waktuUpdate = 0;
+            }
+        } else {
+            $waktuUpdate = (int) $waktuUpdate;
+        }
+
         DB::table('tr_guru_tes')->where('id', $id)->update([
             'nama_ujian' => $request->nama,
             'id_mapel' => $idMapelSingle,
             'id_mapels' => $idMapelsCsv,
-            'waktu' => $request->waktu,
+            'waktu' => $waktuUpdate,
             'allow_submit_after' => $request->input('allow_submit_after'),
             'tgl_mulai' => $request->tgl_mulai,
             'terlambat' => $request->tgl_terlambat,
