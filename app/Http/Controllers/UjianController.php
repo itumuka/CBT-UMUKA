@@ -6,6 +6,7 @@ use App\Models\GuruTes;
 use App\Models\IkutUjian;
 use App\Models\Mapel;
 use App\Models\Siswa;
+use App\Services\ExamScoringService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -607,28 +608,26 @@ class UjianController extends Controller
             }
         }
 
-        $soalsQuery = DB::table('m_soal');
+        $ujianRow = $idUjian ? DB::table('tr_guru_tes')->where('id', $idUjian)->first() : null;
+        $expectedTotalSoal = ($ujianRow && isset($ujianRow->jumlah_soal) && (int) $ujianRow->jumlah_soal > 0)
+            ? (int) $ujianRow->jumlah_soal
+            : null;
+
+        $soalsQuery = DB::table('m_soal')->select('id', 'jawaban', 'id_mapel', 'bobot');
         if (!empty($allowed)) {
             $soalsQuery->whereIn('id_mapel', $allowed);
+        } elseif (!empty($keys)) {
+            $soalsQuery->whereIn('id', array_map('intval', $keys));
         }
-        $soals = $soalsQuery->get();
+        $soalsById = $soalsQuery->get()->keyBy('id');
 
-        $jml_benar = 0;
-        foreach ($soals as $soal) {
-            foreach ($jawaban as $key => $jawab) {
-                if ($soal->id == $key) {
-                    if ($soal->jawaban == $jawab) {
-                        $jml_benar += 1;
-                    }
-                }
-            }
-        }
+        $scoringService = app(ExamScoringService::class);
+        $scored = $scoringService->scoreAttempt($listSoalString, $jawabanString, $soalsById, $expectedTotalSoal);
 
-        if ($jml_benar >= 1 ) {
-            $status = 'lulus';
-        }else{
-            $status = 'tidak lulus';
-        }
+        $jml_benar = $scored['jml_benar'];
+        $nilai = $scored['nilai'];
+        $nilai_bobot = $scored['nilai_bobot'];
+        $status = $scoringService->determineStatus($nilai, $ujianRow->nilai_minimal ?? null);
 
         $waktu_selesai = Carbon::now('Asia/Jakarta')->format('Y-m-d H:i:s');
 
@@ -639,8 +638,8 @@ class UjianController extends Controller
                 'list_soal' => $listSoalString,
                 'list_jawaban' => $jawabanString,
                 'jml_benar' => $jml_benar,
-                'nilai' => 0,
-                'nilai_bobot' => 0,
+                'nilai' => $nilai,
+                'nilai_bobot' => $nilai_bobot,
                 'status_lulus' => $status,
                 'tgl_selesai' => $waktu_selesai,
                 'is_submitted' => 1,
@@ -653,8 +652,8 @@ class UjianController extends Controller
                 'list_soal' => $listSoalString,
                 'list_jawaban' => $jawabanString,
                 'jml_benar' => $jml_benar,
-                'nilai' => 0,
-                'nilai_bobot' => 0,
+                'nilai' => $nilai,
+                'nilai_bobot' => $nilai_bobot,
                 'status_lulus' => $status,
                 'tgl_mulai' => $request->get('waktu_mulai'),
                 'tgl_selesai' => $waktu_selesai,

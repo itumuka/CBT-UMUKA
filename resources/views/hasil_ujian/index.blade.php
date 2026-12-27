@@ -17,7 +17,17 @@
         </div>
     </div>
 
-    <form method="GET" class="mb-3 d-flex justify-content-end">
+    <form method="GET" class="mb-3 d-flex justify-content-end gap-2 flex-wrap">
+        @if(!empty($ujianList) && $ujianList->count() > 0)
+        <select name="tes_id" class="form-select" style="width:260px;" onchange="this.form.submit()">
+            <option value="">-- Semua Ujian {{ $modeLabel ?? '' }} (Nilai Terbaik) --</option>
+            @foreach($ujianList as $u)
+                <option value="{{ $u->id }}" {{ (int) ($selectedTesId ?? 0) === (int) $u->id ? 'selected' : '' }}>
+                    #{{ $u->id }} - {{ $u->nama_ujian }} ({{ $u->jumlah_soal }} soal)
+                </option>
+            @endforeach
+        </select>
+        @endif
         <div class="input-group" style="width:320px;">
             <input type="text" name="search" value="{{ request('search') }}" placeholder="Cari nama peserta" class="form-control">
             <button class="btn btn-primary">Cari</button>
@@ -32,7 +42,8 @@
                     <th>Nama Peserta</th>
                     <th>Sekolah</th>
                     <th>Mapel (klik untuk detail)</th>
-                    <th style="width:140px;">Total Nilai (Total Benar)</th>
+                    <th style="width:130px;" class="text-center">Benar / Soal</th>
+                    <th style="width:130px;" class="text-center">Nilai (0–100)</th>
                 </tr>
             </thead>
             <tbody>
@@ -49,16 +60,23 @@
                         @elseif($rankNo === 3)
                             <span class="badge bg-info text-dark ms-2"><i class="fas fa-award"></i> 3</span>
                         @endif
+                        @if(($row->attempts ?? 1) > 1)
+                            <span class="badge bg-light text-muted border ms-1" title="Diambil nilai terbaik dari {{ $row->attempts }} ujian">{{ $row->attempts }}x tes</span>
+                        @endif
                     </td>
                     <td>{{ $row->sekolah }}</td>
                     <td>
-                        <button class="btn btn-sm btn-outline-primary btn-mapel-detail" data-siswa-id="{{ $row->siswa_id }}">Lihat Mapel</button>
+                        <button class="btn btn-sm btn-outline-primary btn-mapel-detail"
+                                data-siswa-id="{{ $row->siswa_id }}"
+                                data-attempt-id="{{ $row->best_attempt_id ?? '' }}">
+                            Lihat Mapel
+                        </button>
                     </td>
-                    @php $ct = $computedTotals[$row->siswa_id] ?? null; @endphp
-                    <td class="text-center"><strong>{{ $ct['total_benar_questions'] ?? $row->total_benar }}</strong></td>
+                    <td class="text-center">{{ $row->total_benar }} / {{ $row->total_soal }}</td>
+                    <td class="text-center"><strong>{{ number_format((float) $row->nilai, 2) }}</strong></td>
                 </tr>
                 @empty
-                <tr><td colspan="5" class="text-center">Belum ada data</td></tr>
+                <tr><td colspan="6" class="text-center">Belum ada data</td></tr>
                 @endforelse
             </tbody>
         </table>
@@ -86,20 +104,28 @@
 @section('js')
 <script>
     (function(){
-        // delegated click handler so it works even if DOM changes
         var mapelModalEl = document.getElementById('mapelDetailModal');
         var mapelModal = mapelModalEl ? new bootstrap.Modal(mapelModalEl) : null;
+        var activeMode = @json($mode ?? '');
+        var activeTesId = @json($selectedTesId ?? '');
 
         document.addEventListener('click', function(e){
             var btn = e.target.closest('.btn-mapel-detail');
             if (!btn) return;
             try {
                 var siswaId = btn.getAttribute('data-siswa-id');
-                console.log('[hasil_ujian] btn-mapel-detail clicked, siswaId=', siswaId);
+                var attemptId = btn.getAttribute('data-attempt-id');
                 var content = document.getElementById('mapelDetailContent');
                 if (content) content.innerHTML = 'Memuat...';
 
-                fetch('/hasil-ujian/student/' + siswaId + '/breakdown', { credentials: 'same-origin' })
+                var params = new URLSearchParams();
+                if (activeMode) params.set('mode', activeMode);
+                if (activeTesId) params.set('tes_id', activeTesId);
+                if (attemptId) params.set('attempt_id', attemptId);
+
+                var url = '/hasil-ujian/student/' + siswaId + '/breakdown' + (params.toString() ? '?' + params.toString() : '');
+
+                fetch(url, { credentials: 'same-origin' })
                     .then(function(r){
                         if (!r.ok) throw new Error('Network response not ok: ' + r.status);
                         return r.json();
@@ -107,13 +133,17 @@
                     .then(function(json){
                         var rows = json.data || [];
                         if (!rows.length) {
-                            if (content) content.innerHTML = '<div class="alert alert-info">Belum ada mapel untuk siswa ini</div>';
+                            if (content) content.innerHTML = '<div class="alert alert-info">Belum ada rincian mapel untuk peserta ini</div>';
                             if (mapelModal) mapelModal.show();
                             return;
                         }
-                        var html = '<table class="table table-sm table-bordered table-hover"><thead><tr><th>Mapel</th><th>Total Benar</th><th>Total Salah</th><th>Jumlah Tes</th></tr></thead><tbody>';
+                        var header = '';
+                        if (json.ujian_nama) {
+                            header = '<div class="mb-2 small text-muted">Ujian: <strong>#' + (json.ujian_id || '') + ' ' + json.ujian_nama + '</strong> — Total: <strong>' + (json.total_benar || 0) + ' / ' + (json.total_soal || 0) + '</strong> (Nilai: <strong>' + Number(json.nilai_total || 0).toFixed(2) + '</strong>)</div>';
+                        }
+                        var html = header + '<table class="table table-sm table-bordered table-hover"><thead><tr><th>Mapel</th><th class="text-center">Benar</th><th class="text-center">Salah</th><th class="text-center">Jumlah Soal</th><th class="text-center">Nilai</th></tr></thead><tbody>';
                         rows.forEach(function(r){
-                            html += '<tr><td>' + (r.mapel_nama||r.mapel_id) + '</td><td>' + (r.total_benar||0) + '</td><td>' + (r.total_salah!=null?r.total_salah:'-') + '</td><td>' + (r.attempts||0) + '</td></tr>';
+                            html += '<tr><td>' + (r.mapel_nama||r.mapel_id) + '</td><td class="text-center">' + (r.total_benar||0) + '</td><td class="text-center">' + (r.total_salah!=null?r.total_salah:'-') + '</td><td class="text-center">' + (r.total_soal||0) + '</td><td class="text-center"><strong>' + Number(r.nilai||0).toFixed(2) + '</strong></td></tr>';
                         });
                         html += '</tbody></table>';
                         if (content) content.innerHTML = html;

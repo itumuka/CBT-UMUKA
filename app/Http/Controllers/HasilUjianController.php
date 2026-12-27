@@ -3,9 +3,11 @@
 namespace App\Http\Controllers;
  
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
 use App\Models\HasilUjian;
 use App\Models\Guru;
 use App\Models\Mapel;
+use App\Services\ExamScoringService;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Concerns\ResolvesMode;
 
@@ -14,108 +16,184 @@ class HasilUjianController extends Controller
     use ResolvesMode;
 
     /**
+     * Build ranked per-student results using real 0-100 scores from submitted attempts.
+     * Shared by index() and export() so UI and CSV are always 100% consistent.
+     *
+     * @return array<int, object>
+     */
+    private function buildRankingRows(Request $request, ?string $scoped): array
+    {
+        $tesId = $request->filled('tes_id') ? (int) $request->get('tes_id') : null;
+
+        $query = DB::table('tr_ikut_ujian')
+            ->join('m_siswa', 'tr_ikut_ujian.id_user', '=', 'm_siswa.id')
+            ->leftJoin('tr_guru_tes', 'tr_ikut_ujian.id_tes', '=', 'tr_guru_tes.id')
+            ->where(function ($q) {
+                $q->where('tr_ikut_ujian.is_submitted', 1)
+                    ->orWhereNotNull('tr_ikut_ujian.tgl_selesai');
+            });
+
+        if ($scoped) {
+            $query->where('tr_guru_tes.mode', $scoped);
+        }
+
+        if ($tesId) {
+            $query->where('tr_ikut_ujian.id_tes', $tesId);
+        }
+
+        if ($request->filled('search')) {
+            $query->where('m_siswa.nama', 'like', '%' . trim($request->get('search')) . '%');
+        }
+
+        $attempts = $query->select(
+            'tr_ikut_ujian.id as attempt_id',
+            'tr_ikut_ujian.id_user as siswa_id',
+            'tr_ikut_ujian.id_tes',
+            'tr_ikut_ujian.list_soal',
+            'tr_ikut_ujian.list_jawaban',
+            'tr_ikut_ujian.jml_benar',
+            'tr_ikut_ujian.nilai',
+            'tr_ikut_ujian.tgl_selesai',
+            'm_siswa.nama',
+            'm_siswa.sekolah',
+            'tr_guru_tes.nama_ujian',
+            'tr_guru_tes.jumlah_soal as tes_jumlah_soal'
+        )->get();
+
+        if ($attempts->isEmpty()) {
+            return [];
+        }
+
+        $scoringService = app(ExamScoringService::class);
+
+        // Collect all soal IDs in one pass to avoid N+1 queries
+        $allSoalIds = [];
+        foreach ($attempts as $a) {
+            foreach ($scoringService->parseSoalIds($a->list_soal) as $sid) {
+                $allSoalIds[$sid] = $sid;
+            }
+            foreach (array_keys($scoringService->parseAnswers($a->list_jawaban)) as $sid) {
+                $allSoalIds[$sid] = $sid;
+            }
+        }
+
+        $soalsById = !empty($allSoalIds)
+            ? DB::table('m_soal')
+                ->whereIn('id', array_values($allSoalIds))
+                ->select('id', 'jawaban', 'id_mapel', 'bobot')
+                ->get()
+                ->keyBy('id')
+            : collect();
+
+        // Pick best submitted attempt per student (prevents score inflation across multiple attempts/tests)
+        $byStudent = [];
+        foreach ($attempts as $a) {
+            $expectedTotal = (isset($a->tes_jumlah_soal) && (int) $a->tes_jumlah_soal > 0)
+                ? (int) $a->tes_jumlah_soal
+                : null;
+
+            if (!empty($a->list_soal) || !empty($a->list_jawaban)) {
+                $scored = $scoringService->scoreAttempt($a->list_soal, $a->list_jawaban, $soalsById, $expectedTotal);
+                $benar = $scored['jml_benar'];
+                $totalSoal = $scored['total_soal'];
+                $nilai = $scored['nilai'];
+            } else {
+                $benar = (int) ($a->jml_benar ?? 0);
+                $totalSoal = $expectedTotal ?? 0;
+                $nilai = $totalSoal > 0
+                    ? round(($benar / $totalSoal) * 100, 2)
+                    : (float) ($a->nilai ?? 0);
+            }
+
+            $sid = (int) $a->siswa_id;
+            if (!isset($byStudent[$sid])) {
+                $byStudent[$sid] = (object) [
+                    'siswa_id' => $sid,
+                    'nama' => $a->nama,
+                    'sekolah' => $a->sekolah,
+                    'best_attempt_id' => (int) $a->attempt_id,
+                    'best_tes_id' => (int) $a->id_tes,
+                    'best_ujian_nama' => $a->nama_ujian,
+                    'total_benar' => $benar,
+                    'total_soal' => $totalSoal,
+                    'nilai' => $nilai,
+                    'tgl_selesai' => $a->tgl_selesai,
+                    'attempts' => 1,
+                ];
+            } else {
+                $byStudent[$sid]->attempts++;
+                $curr = $byStudent[$sid];
+                $isBetter = ($nilai > $curr->nilai)
+                    || ($nilai === $curr->nilai && $benar > $curr->total_benar)
+                    || ($nilai === $curr->nilai && $benar === $curr->total_benar && $a->tgl_selesai && (!$curr->tgl_selesai || $a->tgl_selesai < $curr->tgl_selesai));
+
+                if ($isBetter) {
+                    $curr->best_attempt_id = (int) $a->attempt_id;
+                    $curr->best_tes_id = (int) $a->id_tes;
+                    $curr->best_ujian_nama = $a->nama_ujian;
+                    $curr->total_benar = $benar;
+                    $curr->total_soal = $totalSoal;
+                    $curr->nilai = $nilai;
+                    $curr->tgl_selesai = $a->tgl_selesai;
+                }
+            }
+        }
+
+        $rows = array_values($byStudent);
+        usort($rows, function ($a, $b) {
+            if ($b->nilai !== $a->nilai) {
+                return $b->nilai <=> $a->nilai;
+            }
+            if ($b->total_benar !== $a->total_benar) {
+                return $b->total_benar <=> $a->total_benar;
+            }
+            $tA = $a->tgl_selesai ?? '9999-12-31 23:59:59';
+            $tB = $b->tgl_selesai ?? '9999-12-31 23:59:59';
+            if ($tA !== $tB) {
+                return strcmp($tA, $tB);
+            }
+            return strcasecmp((string) $a->nama, (string) $b->nama);
+        });
+
+        return $rows;
+    }
+
+    /**
      * Menampilkan daftar hasil ujian.
      */
     public function index(Request $request)
     {
         $scoped = $this->scopedMode($request);
-        // Build per-student aggregated ranking across all mapel/tests
-        // total_benar = SUM(jml_benar) across all tests per student
-        // total_nilai = we will use SUM(jml_benar) as the primary score (user requirement)
-
         $perPage = 20;
+        $page = max(1, (int) $request->get('page', 1));
 
-        $query = DB::table('tr_ikut_ujian')
-            ->join('m_siswa', 'tr_ikut_ujian.id_user', '=', 'm_siswa.id');
-        // Halaman mode di-scope ke ujian modenya; halaman lama menampilkan semua
+        $allRows = $this->buildRankingRows($request, $scoped);
+        $total = count($allRows);
+        $items = array_slice($allRows, ($page - 1) * $perPage, $perPage);
+
+        $rankings = new LengthAwarePaginator(
+            $items,
+            $total,
+            $perPage,
+            $page,
+            [
+                'path' => $request->url(),
+                'query' => $request->query(),
+            ]
+        );
+
+        // Daftar ujian untuk dropdown filter (di-scope sesuai mode aktif)
+        $ujianQuery = DB::table('tr_guru_tes')
+            ->select('id', 'nama_ujian', 'mode', 'jumlah_soal')
+            ->orderByDesc('id');
         if ($scoped) {
-            $query->join('tr_guru_tes', 'tr_ikut_ujian.id_tes', '=', 'tr_guru_tes.id')
-                ->where('tr_guru_tes.mode', $scoped);
+            $ujianQuery->where('mode', $scoped);
         }
-        $query->select(
-                'm_siswa.id as siswa_id',
-                'm_siswa.nama',
-                'm_siswa.sekolah',
-                DB::raw('SUM(tr_ikut_ujian.jml_benar) as total_benar'),
-                DB::raw('SUM(tr_ikut_ujian.nilai) as total_nilai'),
-                DB::raw('COUNT(tr_ikut_ujian.id) as attempts')
-            )
-            ->groupBy('m_siswa.id','m_siswa.nama','m_siswa.sekolah')
-            ->orderByDesc('total_benar')
-            ->orderByDesc('total_nilai');
+        $ujianList = $ujianQuery->get();
+        $selectedTesId = $request->filled('tes_id') ? (int) $request->get('tes_id') : null;
 
-        // optional search by student name
-        if ($request->filled('search')) {
-            $query->where('m_siswa.nama', 'like', '%' . $request->get('search') . '%');
-        }
-
-        $rankings = $query->paginate($perPage)->appends($request->query());
-
-        // Recompute totals based on per-question answers (more accurate than summing jml_benar)
-    $siswaIds = collect($rankings->items())->pluck('siswa_id')->toArray();
-        $computedTotals = [];
-        if (!empty($siswaIds)) {
-            $rows = DB::table('tr_ikut_ujian')->whereIn('id_user', $siswaIds)->whereNotNull('list_soal')->get(['id_user','list_soal','list_jawaban']);
-
-            // collect soal ids
-            $allSoalIds = [];
-            $perStudentRows = [];
-            foreach ($rows as $r) {
-                $perStudentRows[$r->id_user][] = ['list_soal' => $r->list_soal, 'list_jawaban' => $r->list_jawaban];
-                if ($r->list_soal) {
-                    $ids = array_filter(array_map('trim', explode(',', $r->list_soal)));
-                    foreach ($ids as $id) $allSoalIds[(int)$id] = (int)$id;
-                }
-            }
-
-            if (!empty($allSoalIds)) {
-                $soals = DB::table('m_soal')->whereIn('id', array_values($allSoalIds))->select('id','jawaban','id_mapel')->get()->keyBy('id');
-                $mapelIds = $soals->pluck('id_mapel')->unique()->filter()->values()->toArray();
-                $mapels = [];
-                if (!empty($mapelIds)) {
-                    $mapels = DB::table('m_mapel')->whereIn('id', $mapelIds)->pluck('nama','id')->toArray();
-                }
-
-                foreach ($perStudentRows as $sid => $rows2) {
-                    $totalBenar = 0;
-                    $totalSalah = 0;
-                    foreach ($rows2 as $r) {
-                        if (!$r['list_soal']) continue;
-                        $soalIds = array_filter(array_map('trim', explode(',', $r['list_soal'])));
-                        // parse answers mapping (formats like "607:A,608:B" or "607:A")
-                        $answers = [];
-                        if ($r['list_jawaban']) {
-                            $parts = array_filter(array_map('trim', explode(',', $r['list_jawaban'])));
-                            foreach ($parts as $p) {
-                                if (strpos($p, ':') !== false) {
-                                    list($sidSoal, $ans) = explode(':', $p, 2);
-                                    $answers[trim($sidSoal)] = trim($ans);
-                                } else {
-                                    // fallback: if answers come without soal id, try to map by order
-                                }
-                            }
-                        }
-
-                        foreach ($soalIds as $index => $soalId) {
-                            $soalId = (int)$soalId;
-                            $given = isset($answers[(string)$soalId]) ? $answers[(string)$soalId] : null;
-                            $correct = isset($soals[$soalId]) ? ($soals[$soalId]->jawaban ?? null) : null;
-                            if ($given !== null && $correct !== null) {
-                                if (trim(strtoupper($given)) === trim(strtoupper($correct))) $totalBenar++;
-                                else $totalSalah++;
-                            } else {
-                                // if we can't determine, don't count it
-                            }
-                        }
-                    }
-                    $computedTotals[$sid] = ['total_benar_questions' => $totalBenar, 'total_salah_questions' => $totalSalah];
-                }
-            }
-        }
-
-        // For modal detail (per-student per-mapel breakdown), we'll prepare an endpoint to fetch details via AJAX.
         return view('hasil_ujian.index', array_merge(
-            compact('rankings', 'computedTotals'),
+            compact('rankings', 'ujianList', 'selectedTesId'),
             $this->modeMeta($scoped)
         ));
     }
@@ -248,43 +326,30 @@ class HasilUjianController extends Controller
     public function export(Request $request)
     {
         $scoped = $this->scopedMode($request);
-        $query = DB::table('tr_ikut_ujian')
-            ->join('m_siswa', 'tr_ikut_ujian.id_user', '=', 'm_siswa.id');
-        if ($scoped) {
-            $query->join('tr_guru_tes', 'tr_ikut_ujian.id_tes', '=', 'tr_guru_tes.id')
-                ->where('tr_guru_tes.mode', $scoped);
-        }
-        $query->select(
-                'm_siswa.id as siswa_id',
-                'm_siswa.nama',
-                'm_siswa.sekolah',
-                DB::raw('SUM(tr_ikut_ujian.jml_benar) as total_benar'),
-                DB::raw('SUM(tr_ikut_ujian.nilai) as total_nilai'),
-                DB::raw('COUNT(tr_ikut_ujian.id) as attempts')
-            )
-            ->groupBy('m_siswa.id','m_siswa.nama','m_siswa.sekolah')
-            ->orderByDesc('total_benar')
-            ->orderByDesc('total_nilai');
+        $rows = $this->buildRankingRows($request, $scoped);
 
-        if ($request->filled('search')) {
-            $query->where('m_siswa.nama', 'like', '%' . $request->get('search') . '%');
-        }
-
-        $rows = $query->get();
-
-        $fileName = 'ranking_overall_' . date('Ymd_His') . '.csv';
+        $prefix = $scoped ? $scoped . '_' : '';
+        $fileName = 'ranking_' . $prefix . date('Ymd_His') . '.csv';
 
         $headers = [
             'Content-Type' => 'text/csv',
             'Content-Disposition' => "attachment; filename=\"{$fileName}\"",
         ];
 
-        $callback = function() use ($rows) {
+        $callback = function () use ($rows) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Rank','Nama','Sekolah','Total Benar','Total Nilai','Attempts']);
+            fputcsv($out, ['Rank', 'Nama', 'Sekolah', 'Benar', 'Total Soal', 'Nilai (0-100)', 'Jumlah Ujian']);
             $rank = 1;
             foreach ($rows as $r) {
-                fputcsv($out, [$rank, $r->nama, $r->sekolah, $r->total_benar, $r->total_nilai, $r->attempts]);
+                fputcsv($out, [
+                    $rank,
+                    $r->nama,
+                    $r->sekolah,
+                    $r->total_benar,
+                    $r->total_soal,
+                    number_format((float) $r->nilai, 2, '.', ''),
+                    $r->attempts,
+                ]);
                 $rank++;
             }
             fclose($out);
@@ -335,85 +400,113 @@ class HasilUjianController extends Controller
     }
 
     /**
-     * Return per-student per-mapel breakdown: for a given siswa id, list mapel taken with total benar/salah and total nilai
+     * Return per-student per-mapel breakdown scoped by mode and optional tes_id / attempt_id.
      */
-    public function studentMapelBreakdown($siswaId)
+    public function studentMapelBreakdown(Request $request, $siswaId)
     {
-        // We'll parse per-attempt answer lists to compute correct/wrong counts per mapel
-        $attempts = DB::table('tr_ikut_ujian')->where('id_user', $siswaId)->whereNotNull('list_soal')->get(['id_tes','list_soal','list_jawaban']);
+        $mode = strtolower(trim((string) $request->query('mode', '')));
+        if (!in_array($mode, ['cbt', 'tryout'], true)) {
+            $mode = null;
+        }
+        $tesId = $request->filled('tes_id') ? (int) $request->query('tes_id') : null;
+        $attemptId = $request->filled('attempt_id') ? (int) $request->query('attempt_id') : null;
 
-        $mapelStats = []; // mapel_id => ['mapel_nama'=>..., 'benar'=>int, 'salah'=>int, 'attempts'=>int]
+        $query = DB::table('tr_ikut_ujian')
+            ->leftJoin('tr_guru_tes', 'tr_ikut_ujian.id_tes', '=', 'tr_guru_tes.id')
+            ->where('tr_ikut_ujian.id_user', $siswaId)
+            ->where(function ($q) {
+                $q->where('tr_ikut_ujian.is_submitted', 1)
+                    ->orWhereNotNull('tr_ikut_ujian.tgl_selesai');
+            })
+            ->whereNotNull('tr_ikut_ujian.list_soal');
+
+        if ($attemptId) {
+            $query->where('tr_ikut_ujian.id', $attemptId);
+        } else {
+            if ($mode) {
+                $query->where('tr_guru_tes.mode', $mode);
+            }
+            if ($tesId) {
+                $query->where('tr_ikut_ujian.id_tes', $tesId);
+            }
+        }
+
+        $attempts = $query->select(
+            'tr_ikut_ujian.id as attempt_id',
+            'tr_ikut_ujian.id_tes',
+            'tr_ikut_ujian.list_soal',
+            'tr_ikut_ujian.list_jawaban',
+            'tr_guru_tes.nama_ujian',
+            'tr_guru_tes.jumlah_soal as tes_jumlah_soal'
+        )->get();
+
+        if ($attempts->isEmpty()) {
+            return response()->json(['data' => []]);
+        }
+
+        $scoringService = app(ExamScoringService::class);
+
         $allSoalIds = [];
         foreach ($attempts as $a) {
-            // gather soal ids
-            $soalIds = array_filter(array_map('trim', explode(',', $a->list_soal)));
-            foreach ($soalIds as $sid) $allSoalIds[(int)$sid] = (int)$sid;
-        }
-
-        $soalAnswers = [];
-        if (!empty($allSoalIds)) {
-            $soalRows = DB::table('m_soal')->whereIn('id', array_values($allSoalIds))->select('id','jawaban','id_mapel')->get();
-            foreach ($soalRows as $s) {
-                $soalAnswers[$s->id] = ['jawaban' => $s->jawaban, 'id_mapel' => $s->id_mapel];
+            foreach ($scoringService->parseSoalIds($a->list_soal) as $sid) {
+                $allSoalIds[$sid] = $sid;
+            }
+            foreach (array_keys($scoringService->parseAnswers($a->list_jawaban)) as $sid) {
+                $allSoalIds[$sid] = $sid;
             }
         }
 
+        $soalsById = !empty($allSoalIds)
+            ? DB::table('m_soal')
+                ->whereIn('id', array_values($allSoalIds))
+                ->select('id', 'jawaban', 'id_mapel', 'bobot')
+                ->get()
+                ->keyBy('id')
+            : collect();
+
+        // Pick the best attempt (consistent with main ranking table) if multiple attempts exist
+        $bestAttempt = null;
+        $bestScored = null;
         foreach ($attempts as $a) {
-            $soalIds = array_filter(array_map('trim', explode(',', $a->list_soal)));
-            $answers = [];
-            if ($a->list_jawaban) {
-                $parts = array_filter(array_map('trim', explode(',', $a->list_jawaban)));
-                foreach ($parts as $p) {
-                    if (strpos($p, ':') !== false) {
-                        list($soalId, $ans) = explode(':', $p, 2);
-                        $answers[trim($soalId)] = trim($ans);
-                    }
-                }
-            }
+            $expectedTotal = (isset($a->tes_jumlah_soal) && (int) $a->tes_jumlah_soal > 0)
+                ? (int) $a->tes_jumlah_soal
+                : null;
+            $scored = $scoringService->scoreAttempt($a->list_soal, $a->list_jawaban, $soalsById, $expectedTotal);
 
-            foreach ($soalIds as $sid) {
-                $sid = (int)$sid;
-                $info = $soalAnswers[$sid] ?? null;
-                if (!$info) continue; // unknown soal
-                $mapelId = $info['id_mapel'];
-                $correct = $info['jawaban'];
-                $given = isset($answers[(string)$sid]) ? $answers[(string)$sid] : null;
-                if (!isset($mapelStats[$mapelId])) {
-                    $mapelNameRow = DB::table('m_mapel')->where('id', $mapelId)->first();
-                    $mapelStats[$mapelId] = ['mapel_nama' => $mapelNameRow->nama ?? (string)$mapelId, 'benar' => 0, 'salah' => 0, 'attempts' => 0];
-                }
-                $mapelStats[$mapelId]['attempts']++;
-                if ($given !== null && $correct !== null) {
-                    if (trim(strtoupper($given)) === trim(strtoupper($correct))) $mapelStats[$mapelId]['benar']++;
-                    else $mapelStats[$mapelId]['salah']++;
-                }
+            if ($bestScored === null
+                || $scored['nilai'] > $bestScored['nilai']
+                || ($scored['nilai'] === $bestScored['nilai'] && $scored['jml_benar'] > $bestScored['jml_benar'])) {
+                $bestAttempt = $a;
+                $bestScored = $scored;
             }
         }
 
-        // Fallback: if no detailed attempts or some mapels missing, use original aggregation
-        if (empty($mapelStats)) {
-            $rows = DB::table('tr_ikut_ujian')
-                ->join('tr_guru_tes', 'tr_ikut_ujian.id_tes', '=', 'tr_guru_tes.id')
-                ->join('m_mapel', 'tr_guru_tes.id_mapel', '=', 'm_mapel.id')
-                ->where('tr_ikut_ujian.id_user', $siswaId)
-                ->select('m_mapel.id as mapel_id','m_mapel.nama as mapel_nama', DB::raw('SUM(tr_ikut_ujian.jml_benar) as total_benar'), DB::raw('COUNT(tr_ikut_ujian.id) as attempts'), DB::raw('SUM(tr_ikut_ujian.nilai) as total_nilai'))
-                ->groupBy('m_mapel.id','m_mapel.nama')
-                ->orderByDesc('total_benar')
-                ->get();
-
-            $out = [];
-            foreach ($rows as $r) {
-                $out[] = ['mapel_id' => $r->mapel_id, 'mapel_nama' => $r->mapel_nama, 'total_benar' => (int)$r->total_benar, 'total_salah' => null, 'attempts' => (int)$r->attempts, 'total_nilai' => $r->total_nilai];
-            }
-            return response()->json(['data' => $out]);
-        }
+        $perMapel = $bestScored['per_mapel'] ?? [];
+        $mapelNames = !empty($perMapel)
+            ? DB::table('m_mapel')->whereIn('id', array_keys($perMapel))->pluck('nama', 'id')->toArray()
+            : [];
 
         $out = [];
-        foreach ($mapelStats as $mid => $s) {
-            $out[] = ['mapel_id' => $mid, 'mapel_nama' => $s['mapel_nama'], 'total_benar' => (int)$s['benar'], 'total_salah' => (int)$s['salah'], 'attempts' => (int)$s['attempts']];
+        foreach ($perMapel as $mid => $s) {
+            $out[] = [
+                'mapel_id' => $mid,
+                'mapel_nama' => $mapelNames[$mid] ?? (string) $mid,
+                'total_benar' => (int) $s['benar'],
+                'total_salah' => (int) $s['salah'],
+                'total_soal' => (int) $s['total_soal'],
+                'nilai' => (float) $s['nilai'],
+            ];
         }
 
-        return response()->json(['data' => array_values($out)]);
+        return response()->json([
+            'ujian_nama' => $bestAttempt->nama_ujian ?? null,
+            'ujian_id' => $bestAttempt->id_tes ?? null,
+            'nilai_total' => $bestScored['nilai'] ?? 0,
+            'total_benar' => $bestScored['jml_benar'] ?? 0,
+            'total_soal' => $bestScored['total_soal'] ?? 0,
+            'attempts_count' => $attempts->count(),
+            'data' => $out,
+        ]);
     }
 
     /**
