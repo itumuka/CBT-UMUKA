@@ -41,7 +41,7 @@
         <div>
             <h2 class="mb-0">Perankingan Peserta @isset($modeLabel)<span class="badge bg-{{ $modeBadge ?? 'secondary' }}">{{ $modeLabel }}</span>@endisset <small class="text-muted fs-6">(Gabungan Semua Mapel)</small></h2>
             @if($curveActive)
-                <div class="mt-1">
+                <div class="mt-1 col-nilai-riil d-none">
                     <span class="badge bg-warning text-dark">
                         <i class="fas fa-sliders-h"></i>
                         Katrol Aktif: {{ $curveMethodLabels[$curveMethod] ?? ucfirst($curveMethod) }}
@@ -51,9 +51,14 @@
                 </div>
             @endif
         </div>
-        <div class="d-flex gap-2">
-            <button type="button" class="btn btn-outline-primary btn-sm" data-bs-toggle="modal" data-bs-target="#curveSettingsModal">
-                <i class="fas fa-sliders-h"></i> Pengaturan Katrol
+        <div class="d-flex align-items-center gap-2">
+            @if($curveActive)
+                <button type="button" id="toggleNilaiRiil" class="btn btn-link btn-sm text-muted text-decoration-none opacity-50 p-1" title="Tampilkan / sembunyikan nilai riil">
+                    <i class="far fa-eye-slash"></i>
+                </button>
+            @endif
+            <button type="button" class="btn btn-link btn-sm text-muted text-decoration-none opacity-50 p-1" data-bs-toggle="modal" data-bs-target="#curveSettingsModal" title="Pengaturan Katrol Nilai">
+                <i class="fas fa-sliders-h"></i>
             </button>
             <a href="{{ route($rp.'hasil_ujian.export', request()->query()) }}" class="btn btn-outline-success btn-sm">
                 <i class="fas fa-file-csv"></i> Export CSV
@@ -88,8 +93,8 @@
                     <th>Mapel (klik untuk detail)</th>
                     <th style="width:120px;" class="text-center">Benar / Soal</th>
                     @if($curveActive)
-                        <th style="width:110px;" class="text-center">Nilai Riil</th>
-                        <th style="width:125px;" class="text-center">Nilai Akhir</th>
+                        <th style="width:110px;" class="text-center col-nilai-riil d-none">Nilai Riil</th>
+                        <th style="width:125px;" class="text-center">Nilai</th>
                         <th style="width:115px;" class="text-center">Status</th>
                     @else
                         <th style="width:130px;" class="text-center">Nilai (0–100)</th>
@@ -124,7 +129,7 @@
                     </td>
                     <td class="text-center">{{ $row->total_benar }} / {{ $row->total_soal }}</td>
                     @if($curveActive)
-                        <td class="text-center text-muted">{{ number_format((float) ($row->nilai_riil ?? $row->nilai), 2) }}</td>
+                        <td class="text-center text-muted col-nilai-riil d-none">{{ number_format((float) ($row->nilai_riil ?? $row->nilai), 2) }}</td>
                         <td class="text-center"><strong>{{ number_format((float) $row->nilai, 2) }}</strong></td>
                         <td class="text-center">
                             @if(($row->status_lulus ?? '') === 'LULUS')
@@ -369,6 +374,22 @@
             }
         });
         updateCurvePreview();
+
+        // Subtle toggle show/hide kolom Nilai Riil & badge info katrol (default hidden)
+        var toggleRiilBtn = document.getElementById('toggleNilaiRiil');
+        if (toggleRiilBtn) {
+            var riilVisible = false;
+            toggleRiilBtn.addEventListener('click', function() {
+                riilVisible = !riilVisible;
+                document.querySelectorAll('.col-nilai-riil').forEach(function(el) {
+                    el.classList.toggle('d-none', !riilVisible);
+                });
+                var icon = toggleRiilBtn.querySelector('i');
+                if (icon) {
+                    icon.className = riilVisible ? 'far fa-eye' : 'far fa-eye-slash';
+                }
+            });
+        }
     })();
 </script>
 @endsection
